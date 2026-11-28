@@ -748,6 +748,7 @@ function renderSlots(){
 }
 
 function ingestYield(wb, name){
+  FUZZY_YIELD={};
   YIELD_DATA=parseYield(rowsOf(wb,'Data-Yield'));
   PROD_DATA     = wb.SheetNames.indexOf('Productivity')>=0      ? parseProd(rowsOf(wb,'Productivity'))          : [];
   PROD_NEW_DATA = wb.SheetNames.indexOf('Productivity-ใหม่')>=0 ? parseProdNew(rowsOf(wb,'Productivity-ใหม่')) : [];
@@ -955,6 +956,12 @@ function normalizeGrade(raw){
   // ── Morii
   if(n.startsWith('morii')) return 'A';   // Morii / Morii 2CM = เกรด A (ลูกค้า Morii Food) — ฝั่งบรรจุก็ลงเป็น A
 
+  // ── พิมพ์ผิดเล็กน้อยจากเกรดที่รู้จัก (ต่าง ≤2 ตัวอักษร, ตัวเลขเหมือนกัน) → แปลงให้เอง และแจ้งในกล่องข้อมูล
+  //    เกรดใหม่จริงๆ ที่ชื่อต่างกันมากกว่านี้ จะยังขึ้นเตือน "ชื่อเกรดที่ระบบไม่รู้จัก" เหมือนเดิม
+  if(!GRADE_COLORS[s]){
+    const fz=fuzzyName(s, Object.keys(GRADE_COLORS), false);
+    if(fz){ FUZZY_YIELD[s]=fz; return fz; }
+  }
   return s;
 }
 
@@ -1039,8 +1046,44 @@ function resolvePackGrade(p, allowed){
     const c1=displayGrade(sub, p.size); if(allowed.has(c1)) return c1;
     const c2=normalizeGrade(sub);       if(allowed.has(c2)) return c2;
   }
+  // ชื่อพิมพ์ผิดเล็กน้อย (DD Biue, Ayam, DD Blance …) → เทียบกับเกรดที่ LOT นั้นผลิตจริงเท่านั้น
+  const fz=fuzzyName(p.gradeRaw, [...allowed], true);
+  if(fz) return fz;
   return dg;
 }
+
+// ── จับคู่ชื่อที่พิมพ์ผิดเล็กน้อยให้อัตโนมัติ ─────────────────────────
+//   ใช้ได้เมื่อ: ชื่อยาว ≥4 ตัว (กันเกรดตัวเดียว A/B/C ชนกัน) · ตัวเลขเหมือนกันทุกตัว (กัน 50g ↔ 60g ที่เป็นคนละเกรด)
+//   · ต่างกันไม่เกิน 2 ตัวอักษร หรือ (ฝั่งบรรจุเท่านั้น) ชื่อหนึ่งอยู่ในอีกชื่อ เช่น Ayam ⊂ A-ayam
+//   · ต้องมีตัวที่ใกล้ที่สุดตัวเดียว ถ้ากำกวมไม่เดา
+function _nameKey(s){ return String(s||'').toUpperCase().replace(/[^A-Z0-9฀-๿]/g,''); }
+function _editDist(a,b){   // นับ เพิ่ม/ลบ/เปลี่ยน/สลับตัวติดกัน (Wrold↔World) = 1 ครั้ง
+  const m=a.length, n=b.length; let pp=null, prev=Array.from({length:n+1},(_,j)=>j);
+  for(let i=1;i<=m;i++){ const cur=[i];
+    for(let j=1;j<=n;j++){
+      cur[j]=Math.min(prev[j]+1, cur[j-1]+1, prev[j-1]+(a[i-1]===b[j-1]?0:1));
+      if(pp && i>1 && j>1 && a[i-1]===b[j-2] && a[i-2]===b[j-1]) cur[j]=Math.min(cur[j], pp[j-2]+1);
+    }
+    pp=prev; prev=cur; }
+  return prev[n];
+}
+function fuzzyName(raw, candidates, allowContain){
+  const k=_nameKey(raw); if(k.length<4) return null;
+  const dig=k.replace(/\D/g,''), hits=[];
+  // ฝั่งบรรจุมี LOT คุมอยู่แล้ว → ยอมต่างได้ 2 ตัว · ฝั่ง Data-Yield ไม่มีตัวคุม → ชื่อสั้นยอมแค่ 1 ตัว (กันเกรดใหม่ถูกรวมผิด เช่น CMA 40g ↔ A 40g)
+  const maxD = allowContain ? 2 : (k.length>=10 ? 2 : 1);
+  candidates.forEach(c=>{
+    const ck=_nameKey(c); if(ck.length<4 || ck===k || ck.replace(/\D/g,'')!==dig) return;
+    const d=_editDist(k,ck);
+    if(d<=maxD) hits.push([c,d]);
+    else if(allowContain && (ck.includes(k) || k.includes(ck))) hits.push([c,3]);
+  });
+  if(!hits.length) return null;
+  hits.sort((a,b)=>a[1]-b[1]);
+  if(hits.length>1 && hits[1][1]===hits[0][1]) return null;
+  return hits[0][0];
+}
+let FUZZY_YIELD={};   // ชื่อใน Data-Yield ที่ระบบแปลงให้เอง: ชื่อดิบ → เกรด
 
 function parseYield(rows){
   const out=[];
@@ -1205,7 +1248,8 @@ const ISSUE_INFO={
   size:    {t:'ขนาดบรรจุที่ระบบไม่รู้จัก', d:'ถ้าพิมพ์ผิด → แก้ขนาดในไฟล์ · ถ้าเป็นขนาดใหม่ → แจ้งผู้ดูแลให้เพิ่มเข้าระบบ', warn:true},
   match:   {t:'ลงบรรจุเป็นเกรดที่ LOT นั้นไม่ได้ผลิต', d:'เช็คว่าพิมพ์เลข LOT หรือชื่อเกรดผิดไหม → แก้ในไฟล์', warn:true},
   boundary:{t:'ลงบรรจุไว้คนละชีท และระบบนับให้ไม่ได้', d:'เช็คว่าวันที่บรรจุหรือเลข LOT ถูกไหม → แก้ในไฟล์', warn:true},
-  nolot:   {t:'หา LOT นี้ใน Data-Yield ไม่เจอ', d:'อาจเป็น LOT ของปีก่อน หรือพิมพ์เลข LOT ผิด (ไม่นับเป็นคำเตือน)', warn:false}
+  nolot:   {t:'หา LOT นี้ใน Data-Yield ไม่เจอ', d:'อาจเป็น LOT ของปีก่อน หรือพิมพ์เลข LOT ผิด (ไม่นับเป็นคำเตือน)', warn:false},
+  auto:    {t:'ชื่อที่พิมพ์ต่างไป ระบบแปลงให้เองแล้ว (นับครบ)', d:'ไม่ต้องแก้อะไร · ถ้าแปลงผิดเกรด แจ้งผู้ดูแล', warn:false}
 };
 // ประโยคของแต่ละรายการ — อ่านแล้วรู้เลยว่าผิดตรงไหน
 function issueLine(kind, e){
@@ -1218,6 +1262,7 @@ function issueLine(kind, e){
     return '<b>'+L+'</b> (ผลิต W'+e.prodWk+') ลงบรรจุเป็น <b>'+e.what+'</b> '+amt+(pw.length?' เมื่อ '+pw.map(x=>'W'+x).join(', ')+' — หลังผลิต '+gap+' สัปดาห์':'');
   }
   if(kind==='nolot')    return '<b>'+L+'</b> ลงบรรจุเป็น <b>'+e.what+'</b> '+amt;
+  if(kind==='auto')     return '"'+e.what+'" → นับเป็น <b>'+e.have+'</b> '+amt+' <span class="warn-m">· '+L+(e.src?' · '+e.src:'')+'</span>';
   if(kind==='size')     return 'ขนาด <b>'+e.what+'</b> '+amt+' <span class="warn-m">· '+L+'</span>';
   return '<b>'+e.what+'</b> '+amt+' <span class="warn-m">· '+L+'</span>';   // grade / type
 }
@@ -1243,6 +1288,7 @@ function computeIssues(){
   // 1) Data-Yield: เกรด / ประเภท ที่ไม่รู้จัก
   YIELD_DATA.forEach(d=>{
     if(!GRADE_COLORS[d.grade]){ const b=bucket(d.week,'grade',d.grade,'"'+(d.rawGrade||d.grade)+'"'); b.n++; b.units+=d.units||0; if(d.lot) b.lots.add(d.lot); }
+    else if(FUZZY_YIELD[d.rawGrade]){ const b=bucket(d.week,'auto','Y|'+d.rawGrade,d.rawGrade,d.grade); b.src='ชีท Data-Yield'; b.n++; b.units+=d.units||0; if(d.lot) b.lots.add(d.lot); }
     if(KNOWN_TYPES.indexOf(d.type)<0){ const b=bucket(d.week,'type',d.type+'|'+d.grade,'"'+(d.type||'ว่าง')+'" (เกรด '+d.grade+')'); b.n++; b.units+=d.units||0; if(d.lot) b.lots.add(d.lot); }
   });
   // 2) ฝั่งบรรจุ — จับคู่แบบเดียวกับ renderWeek: LOT ต้องอยู่ในสัปดาห์นั้น และเกรดต้องตรงกับ Yield
@@ -1257,9 +1303,14 @@ function computeIssues(){
       const pn=wkNum(p.week), sg=sizeGroup(p.size);
       const okIn=w=>{ const s=lotG[w.key]&&lotG[w.key][p.lot]; return !!s && s.has(resolvePackGrade(p,s)); };
       // นับได้ถ้ามีสัปดาห์ไหนก็ได้ (ชีทเดียวกัน) ที่มี LOT นี้และเกรดตรง — เหมือน renderWeek ที่จับคู่ด้วย LOT ไม่สนวันที่ (ของบ่มบรรจุทีหลังได้)
-      if(sg && WEEKS.some(w=>sheetTagOf(w)===tag && okIn(w))){ OWN_COUNTED.add(p); return; }
+      // แจ้งในกล่องข้อมูลเมื่อนับได้เพราะระบบแปลงชื่อให้ (ชื่อพิมพ์ผิด / อ่านจากช่อง Customer)
+      const noteAuto=w=>{ const s=lotG[w.key][p.lot], rg=resolvePackGrade(p,s);
+        if(rg!==displayGrade(p.gradeRaw,p.size)){ const b=bucket(w.key,'auto','P|'+p.lot+'|'+p.gradeRaw+'|'+sg,p.gradeRaw+' '+sg,rg); b.n++; b.kg+=p.kg||0; b.lots.add(p.lot); } };
+      const wOwn=sg ? WEEKS.find(w=>sheetTagOf(w)===tag && okIn(w)) : null;
+      if(wOwn){ OWN_COUNTED.add(p); noteAuto(wOwn); return; }
       // นับข้ามชีทได้ (รอยต่อ W17/W18) — เหมือน renderWeek
-      if(sg && WEEKS.some(w=>sheetTagOf(w)!==tag && okIn(w) && crossSheetOk(p, lotD[w.key][p.lot]))) return;
+      const wX=sg ? WEEKS.find(w=>sheetTagOf(w)!==tag && okIn(w) && crossSheetOk(p, lotD[w.key][p.lot])) : null;
+      if(wX){ noteAuto(wX); return; }
       // LOT+เกรดตรงกับสัปดาห์ที่ใช้อีกชีท (ของเก่าเก็บไว้แล้วมาบรรจุทีหลัง ไม่เกิน 16 สัปดาห์)
       //   ต้องเช็คก่อน "match" — ไม่งั้นถ้าบังเอิญมี Kelp เลข LOT เดียวกันใกล้วันบรรจุ จะเตือนผิดว่า "LOT นี้ผลิตแค่ Kelp"
       const other=sg ? WEEKS.filter(w=>sheetTagOf(w)!==tag && w.num<=pn && pn-w.num<=16 && okIn(w))   // บรรจุต้องไม่ก่อนผลิต
@@ -1291,9 +1342,11 @@ function renderIssues(wk){
   const w=WEEK_ISSUES[wk];
   if(!w || !Object.keys(w).length){ box.innerHTML=''; return; }
   const cnt=issueCount(wk);
-  const order=['grade','type','size','match','boundary','nolot'];
+  const order=['grade','type','size','match','boundary','nolot','auto'];
   let kgTot=0; order.forEach(k=>{ if(w[k]&&ISSUE_INFO[k].warn) Object.values(w[k]).forEach(e=>kgTot+=e.kg); });
-  let h='<details class="warn '+(cnt?'':'info')+'" open><summary><b>'+(cnt?'⚠ สัปดาห์นี้มี '+cnt+' รายการที่ยังไม่ถูกนับ':'ℹ มีข้อมูลบรรจุที่หา LOT ใน Data-Yield ไม่เจอ')+'</b>'
+  // ไม่มีอะไรต้องแก้ → พับกล่องไว้ (กดเปิดดูได้) ไม่ให้รกตอนประชุม
+  const nAuto=w.auto?Object.keys(w.auto).length:0;
+  let h='<details class="warn '+(cnt?'':'info')+'"'+(cnt?' open':'')+'><summary><b>'+(cnt?'⚠ สัปดาห์นี้มี '+cnt+' รายการที่ยังไม่ถูกนับ':'ℹ ข้อมูลครบแล้ว'+(nAuto?' · ระบบแปลงชื่อที่พิมพ์ต่างให้ '+nAuto+' รายการ':'')+' (กดดูรายละเอียด)')+'</b>'
        +(kgTot?' <span class="warn-kg">· น้ำหนักบรรจุรวม '+fmt(Math.round(kgTot))+' kg</span>':'')+'</summary>';
   order.forEach(k=>{
     if(!w[k]) return;
@@ -1303,7 +1356,8 @@ function renderIssues(wk){
     if(items.length>8) h+='<li class="warn-m">… และอีก '+(items.length-8)+' รายการ</li>';
     h+='</ul><div class="warn-d">👉 '+ISSUE_INFO[k].d+'</div></div>';
   });
-  h+='<div class="warn-fix">แก้ในไฟล์ Excel แล้วโหลดไฟล์ใหม่ รายการที่แก้แล้วจะหายไปเอง</div></details>';
+  if(cnt) h+='<div class="warn-fix">แก้ในไฟล์ Excel แล้วโหลดไฟล์ใหม่ รายการที่แก้แล้วจะหายไปเอง</div>';
+  h+='</details>';
   box.innerHTML=h;
 }
 
