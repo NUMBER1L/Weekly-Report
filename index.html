@@ -954,7 +954,7 @@ function normalizeGrade(raw){
   if(n.includes('sweetpo') || n.includes('มันเทศ')) return 'sweet potato';
 
   // ── Morii
-  if(n.startsWith('morii')) return 'A';   // Morii / Morii 2CM = เกรด A (ลูกค้า Morii Food) — ฝั่งบรรจุก็ลงเป็น A
+  if(n.startsWith('morii') || n.startsWith('morri')) return 'Morii';   // Morii / Morii 2CM = แยกเป็นเกรดของตัวเอง (ผู้ใช้ขอ 30 พ.ย. 69) — ฝั่งบรรจุลง A + Customer MORII ดู packGradeBase
 
   // ── พิมพ์ผิดเล็กน้อยจากเกรดที่รู้จัก (ต่าง ≤2 ตัวอักษร, ตัวเลขเหมือนกัน) → แปลงให้เอง และแจ้งในกล่องข้อมูล
   //    เกรดใหม่จริงๆ ที่ชื่อต่างกันมากกว่านี้ จะยังขึ้นเตือน "ชื่อเกรดที่ระบบไม่รู้จัก" เหมือนเดิม
@@ -1038,8 +1038,14 @@ function displayGrade(grade, size){
 // ── เกรดของแถวบรรจุ เทียบกับเกรดที่ LOT นั้นมีใน Data-Yield (allowed = Set)
 //    บางทีช่อง Grade ลงเป็นเกรดเส้น แต่ชื่อสินค้าจริงอยู่ใน Column1 เช่น Grade "C" 22g + Column1 "DK Portion"
 //    → ถ้าช่อง Grade ไม่ตรงกับ LOT ให้ลองอ่านชื่อจาก Column1 ก่อนตัดสินว่าจับคู่ไม่ได้
-function resolvePackGrade(p, allowed){
+// เกรดตั้งต้นของแถวบรรจุ — Morii: ฝั่งบรรจุลง Grade "A" แต่ Customer = MORII / Morii food หรือขนาด 2cm (5kg*4)
+function packGradeBase(p){
   const dg=displayGrade(p.gradeRaw, p.size);
+  if(dg==='A' && (/mor+ii?/i.test(p.subGrade||'') || String(p.size||'').startsWith('2cm'))) return 'Morii';
+  return dg;
+}
+function resolvePackGrade(p, allowed){
+  const dg=packGradeBase(p);
   if(!allowed || allowed.has(dg)) return dg;
   const sub=p.subGrade||'';
   if(sub){
@@ -1047,6 +1053,7 @@ function resolvePackGrade(p, allowed){
     const c2=normalizeGrade(sub);       if(allowed.has(c2)) return c2;
   }
   // ชื่อพิมพ์ผิดเล็กน้อย (DD Biue, Ayam, DD Blance …) → เทียบกับเกรดที่ LOT นั้นผลิตจริงเท่านั้น
+  if(dg==='Morii' && allowed.has('A')) return 'A';   // LOT ลง Yield เป็น A ไม่ได้แยก Morii → นับเป็น A
   const fz=fuzzyName(p.gradeRaw, [...allowed], true);
   if(fz) return fz;
   return dg;
@@ -1305,7 +1312,7 @@ function computeIssues(){
       // นับได้ถ้ามีสัปดาห์ไหนก็ได้ (ชีทเดียวกัน) ที่มี LOT นี้และเกรดตรง — เหมือน renderWeek ที่จับคู่ด้วย LOT ไม่สนวันที่ (ของบ่มบรรจุทีหลังได้)
       // แจ้งในกล่องข้อมูลเมื่อนับได้เพราะระบบแปลงชื่อให้ (ชื่อพิมพ์ผิด / อ่านจากช่อง Customer)
       const noteAuto=w=>{ const s=lotG[w.key][p.lot], rg=resolvePackGrade(p,s);
-        if(rg!==displayGrade(p.gradeRaw,p.size)){ const b=bucket(w.key,'auto','P|'+p.lot+'|'+p.gradeRaw+'|'+sg,p.gradeRaw+' '+sg,rg); b.n++; b.kg+=p.kg||0; b.lots.add(p.lot); } };
+        if(rg!==packGradeBase(p)){ const b=bucket(w.key,'auto','P|'+p.lot+'|'+p.gradeRaw+'|'+sg,p.gradeRaw+' '+sg,rg); b.n++; b.kg+=p.kg||0; b.lots.add(p.lot); } };
       const wOwn=sg ? WEEKS.find(w=>sheetTagOf(w)===tag && okIn(w)) : null;
       if(wOwn){ OWN_COUNTED.add(p); noteAuto(wOwn); return; }
       // นับข้ามชีทได้ (รอยต่อ W17/W18) — เหมือน renderWeek
