@@ -340,7 +340,7 @@ body.light .hr-sum-total .hr-sum-val{color:var(--teal)}
         </div>
         <div class="card">
           <div class="ch"><div><div class="ct">% Total Yield แยก Grade</div><div class="cs">ถ่วงน้ำหนัก: Σ บรรจุ ÷ Σ เส้นแห้ง</div></div><span class="tag tw">YIELD</span></div>
-          <div style="position:relative;height:240px"><canvas id="cYieldGroup"></canvas></div>
+          <div style="position:relative;height:240px"><canvas id="cYieldGroup"></canvas></div><div id="yield-fb-note" style="font-size:10.5px;color:var(--muted);margin-top:4px"></div>
         </div>
       </div>
     </div>
@@ -1471,15 +1471,32 @@ function renderWeek(wkey){
 
   // ── Chart 3: Yield %Total only (grouped bar) ─────────────
   const yieldGradesRaw=dryGrades;
-  const yTotRaw=yieldGradesRaw.map(g=>wYield(dryData.filter(d=>d.grade===g),'packOut'));
+  // ถ้าช่อง "น้ำหนักหลังบรรจุ" ใน Data-Yield ยังว่าง (เช่นบรรจุสัปดาห์ถัดไป) → ใช้ยอดจากชีทบรรจุของ LOT+เกรดนั้นแทน แล้วติด * ที่ชื่อเกรด
+  const lotAllow={}; dryData.forEach(d=>{ if(d.lot) (lotAllow[d.lot]=lotAllow[d.lot]||new Set()).add(d.grade); });
+  const packFb={};   // 'lot|grade' → kg จากชีทบรรจุ
+  PROD_DATA.concat(PROD_NEW_DATA).forEach(p=>{ const al=lotAllow[p.lot]; if(!al || !sizeGroup(p.size)) return;
+    const g=resolvePackGrade(p, al); if(al.has(g)) packFb[p.lot+'|'+g]=(packFb[p.lot+'|'+g]||0)+(p.kg||0); });
+  const fbGrades=new Set();
+  const yTotRaw=yieldGradesRaw.map(g=>{
+    const rows=dryData.filter(d=>d.grade===g).map(d=>{
+      if(d.packOut>0) return d;
+      const kg=packFb[d.lot+'|'+g]; if(!(kg>0)) return d;
+      fbGrades.add(g); return Object.assign({},d,{packOut:kg});
+    });
+    // LOT เดียวกันมีหลายแถวเกรดเดียวกัน → ยอดชีทบรรจุใส่ซ้ำทุกแถว ต้องหารให้ตามสัดส่วนเส้นแห้ง
+    const byLot={}; rows.forEach(r=>{ if(r!==dryData.find(x=>x===r)) (byLot[r.lot]=byLot[r.lot]||[]).push(r); });
+    Object.values(byLot).forEach(a=>{ if(a.length<2) return; const tot=a.reduce((s,r)=>s+(r.dryIn||0),0)||1; a.forEach(r=>r.packOut=r.packOut*(r.dryIn||0)/tot); });
+    return wYield(rows,'packOut');
+  });
   const yieldData=yieldGradesRaw.map((g,i)=>({grade:g,value:yTotRaw[i]})).filter(d=>d.value!=null&&d.value>0);
-  const yieldGrades=yieldData.map(d=>d.grade);
+  const yieldGrades=yieldData.map(d=>fbGrades.has(d.grade)?d.grade+' *':d.grade);
   const yTotArr=yieldData.map(d=>d.value);
+  { const el=document.getElementById('yield-fb-note'); if(el) el.textContent = fbGrades.size ? '* '+[...fbGrades].join(', ')+' — Data-Yield ยังไม่ได้ลงน้ำหนักหลังบรรจุ ใช้ยอดจากชีทบรรจุแทน' : ''; }
 
   mkCh('cYieldGroup','bar',{
     labels:yieldGrades,
     datasets:[
-      {label:'Total Yield (%)', data:yTotArr,backgroundColor:yieldGrades.map(gradeColor),borderRadius:4,borderSkipped:false,
+      {label:'Total Yield (%)', data:yTotArr,backgroundColor:yieldData.map(d=>gradeColor(d.grade)),borderRadius:4,borderSkipped:false,
         datalabels:{
           display: ctx => ctx.dataset.data[ctx.dataIndex] != null && ctx.dataset.data[ctx.dataIndex] > 0,
           color: isDark ? '#F1F5F9' : '#0F172A',
