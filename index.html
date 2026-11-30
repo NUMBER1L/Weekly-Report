@@ -1028,6 +1028,9 @@ function displayGrade(grade, size){
   // ── SWP50g — ฝั่งบรรจุลง Grade "SWP" + Size "50g", Yield ลง "SWP50g"
   if(g==='SWP50G' || (g==='SWP' && s.startsWith('50g'))) return 'SWP50g';
 
+  // ── "sweet potato dry(DD)" = วุ้นเส้นเกาหลีแห้ง DD (ทำจากแป้งมันเทศ) — ต้องเช็คก่อนกฎ sweet potato
+  if(/\(DD\)|DRYDD|DDDRY|เกาหลีแห้ง/.test(g)) return 'DD Dry Korean';
+
   // ── Sweet potato
   if(g==='SWEETPOTATO' || g.includes('SWEETPO')) return 'sweet potato';
 
